@@ -30,7 +30,7 @@ just docs-check
 
 `just check` runs formatting, cargo-deny, clippy, and the full test suite. `cargo test --locked` runs just the tests. On Windows, use `just test` to fetch the pinned ConPTY before testing. Tests use isolated sessions; don't point them at a running core.
 
-Keep OS-specific code behind `platform/` and its shared interface, without `cfg` branches in shared code. See [AGENTS.md](AGENTS.md) for the project rules.
+Keep OS-specific code behind `platform/` and its shared interface, without `cfg` branches in shared code.
 
 After changing dependencies, run `just notices` (Unix; needs `jq`) and review the generated licenses. Keep the [non-Cargo notices](distribution/notices/README.md) current too. `hc --licenses` and every release archive carry these texts.
 

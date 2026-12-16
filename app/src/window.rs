@@ -362,6 +362,9 @@ struct Overlay {
     /// The app's own screen (a `frame-` mod: What's new, the welcome): only
     /// its own close ends it, never a layout switch.
     frame: bool,
+    /// A toast about an agent that was off screen: its terminal. The toast is
+    /// the way there, so getting there any other way closes it.
+    agent: Option<String>,
 }
 
 struct Drag {
@@ -1703,6 +1706,11 @@ impl AppWindow {
         if self.window_active {
             let visible = self.visible_addresses();
             self.model.mark_seen(&visible);
+            // The person got to the agent another way: its toast has nothing left to say.
+            let seen: Vec<String> = self.overlays.iter().filter(|o| o.agent.as_ref().is_some_and(|a| visible.contains(a))).map(|o| o.id.clone()).collect();
+            for id in seen {
+                self.remove_overlay(&id, window, cx);
+            }
         }
         self.share_seen(cx);
         self.publish(cx);
@@ -2375,7 +2383,8 @@ impl AppWindow {
 
     /// Tells the person an agent needs them or finished: SWARMUX's sounds, and a
     /// toast (drawn by the `toast` mod; click it to go there) unless they're
-    /// looking at that agent.
+    /// looking at that agent. Going to an off-screen agent any other way closes
+    /// its toast too (`sync`).
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
         if settings::get().sounds.enabled {
             crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
@@ -2410,7 +2419,16 @@ impl AppWindow {
             "title": title, "body": place, "level": level,
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
         });
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        // On screen already (the window was in the background): the toast only
+        // explains the sound, and stays its time.
+        let off_screen = !self.visible_addresses().iter().any(|a| a == addr);
+        let id = mods::new_overlay_id();
+        self.open_overlay(id.clone(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        if off_screen
+            && let Some(o) = self.overlays.iter_mut().find(|o| o.id == id)
+        {
+            o.agent = Some(addr.to_owned());
+        }
     }
 
     /// Keeps the model true to core, on every listing: drops panes whose terminal
@@ -4078,6 +4096,7 @@ impl AppWindow {
             place,
             key: key.clone(),
             frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
+            agent: None,
         });
         if let Some(k) = &key {
             if spec.get("keep").and_then(Value::as_bool) == Some(true) {
@@ -7295,6 +7314,51 @@ mod tests {
         let shown_now = new_tab(json!({ "space": "s2", "mod": "board" }), cx);
         let tab = shown_now["tab"].as_str().unwrap().to_owned();
         assert_eq!(shown(cx), ("s2".into(), tab));
+    }
+
+    #[test]
+    fn an_agents_toast_closes_once_the_agent_is_on_screen() {
+        in_own_process("agent_toast_closes_when_seen");
+    }
+
+    /// The toast for an agent that is off screen is the way there: getting
+    /// there another way (its space, a key, a link) closes it. One for an agent
+    /// already on screen, raised while the window was in the background, only
+    /// explains the sound and stays its time.
+    #[gpui::test]
+    fn agent_toast_closes_when_seen(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("agent_toast_closes_when_seen") {
+            return;
+        }
+        // No sounds from a test.
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::settings::path(), r#"{ "sounds": { "enabled": false } }"#).unwrap();
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        assert!(!crate::settings::get().sounds.enabled);
+        let toasts = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| {
+            this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).map(|o| o.agent.clone()).collect::<Vec<_>>()
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_space("s2", "two", "", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.select_tab("a");
+            // The window is in the background when both agents ask.
+            this.window_active = false;
+            this.sync(window, cx);
+            this.alert("t1", crate::model::Alert::Done, false, window, cx);
+            this.alert("t2", crate::model::Alert::Blocked, false, window, cx);
+            this.window_active = true;
+            this.sync(window, cx);
+        }));
+        assert_eq!(toasts(cx), [None, Some("t2".to_owned())], "back at the window, both are still up: t1's explains the sound, t2 is off screen");
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.select_tab("b");
+            this.sync(window, cx);
+        }));
+        assert_eq!(toasts(cx), [None], "t2 is on screen, so its toast is done; t1's stays its time");
     }
 
     #[test]

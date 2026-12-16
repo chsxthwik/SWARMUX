@@ -99,6 +99,14 @@ taffy = { path = "vendor/taffy" }
 [patch."https://github.com/longbridge/quickjs-jit"]
 quickjs-jit-runtime = { path = "vendor/quickjs-jit-runtime" }
 
+# Optimized as one unit, without the symbol table: the Linux app went from
+# 99 MB to 64 MB. Panic messages still give file and line. Not panic =
+# "abort": the mod runtime catches panics.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
 # With --target (CI builds Intel Macs on Apple Silicon), stripping a macOS
 # proc-macro loses what rustc loads from it: "can't find crate". Build-time
 # code only; the app itself is still stripped.

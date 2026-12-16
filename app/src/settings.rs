@@ -104,7 +104,6 @@ const THEMES: &[(&str, &str)] = &[
     ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
     ("win98", include_str!("../defaults/themes/win98.json")),
 ];
-pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98"];
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
 #[derive(Deserialize)]
@@ -256,7 +255,6 @@ fn shipped_theme_files() {
         found.insert(name.to_owned());
     }
     assert_eq!(found, THEMES.iter().map(|(n, _)| n.to_string()).collect());
-    assert_eq!(found, SHIPPED_THEMES.iter().map(|n| n.to_string()).collect());
 }
 
 /// Whether `name` is a theme that can be shown.

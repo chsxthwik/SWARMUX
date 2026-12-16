@@ -19,7 +19,12 @@ const C = {
 function folder(cwd) {
   if (!cwd) return "";
   const h = home();
-  return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
+  // Windows: either separator ends the home folder, and letter case doesn't tell paths apart.
+  const win = /^[A-Za-z]:[\\/]/.test(h);
+  const same = (s) => (win ? s.toLowerCase().replaceAll("/", "\\") : s);
+  if (!same(cwd).startsWith(same(h))) return cwd;
+  const next = cwd[h.length];
+  return next === undefined ? "~" : next === "/" || (win && next === "\\") ? "~" + cwd.slice(h.length) : cwd;
 }
 
 // The pane a tab's tab speaks for: the focused one, else its agent, else the first.

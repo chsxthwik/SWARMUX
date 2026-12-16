@@ -32,7 +32,12 @@ function icon(p, size, color) {
 function folder(cwd) {
   if (!cwd) return "";
   const h = home();
-  return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
+  // Windows: either separator ends the home folder, and letter case doesn't tell paths apart.
+  const win = /^[A-Za-z]:[\\/]/.test(h);
+  const same = (s) => (win ? s.toLowerCase().replaceAll("/", "\\") : s);
+  if (!same(cwd).startsWith(same(h))) return cwd;
+  const next = cwd[h.length];
+  return next === undefined ? "~" : next === "/" || (win && next === "\\") ? "~" + cwd.slice(h.length) : cwd;
 }
 
 export default class Pane extends View {

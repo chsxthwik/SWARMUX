@@ -10,6 +10,7 @@ import {
   C, ASSETS, unit, root, bevel, button, etch, grip, icon, programIcon, sfx, apps, setApp, label, own,
   fitLayout, openMenu, openDialog, dither, perform,
 } from "./kit.js";
+import { paneTitle } from "./window.js";
 
 // Agents the Start menu offers when installed: [command, name, icon].
 const AGENTS = [
@@ -31,6 +32,11 @@ const GAMES = { mines: ["Mines", "mines"], sol: ["Solitaire", "sol"] };
 function lead(all, tab) {
   const mine = all.filter((p) => p.tab === tab);
   return mine.find((p) => p.focused) ?? mine.find((p) => p.program?.agent) ?? mine[0];
+}
+
+// A tab nobody named reads as its window's title bar does, not as its number.
+function tabTitle(t, p) {
+  return t.named ? t.name : paneTitle(p) || t.name;
 }
 
 function clock(d) {
@@ -277,6 +283,7 @@ export default class Taskbar {
 
   tabButton(u, t, all) {
     const p = lead(all, t.id);
+    const title = tabTitle(t, p);
     const flash = t.status === "blocked";
     const pressed = t.active && !t.settled;
     const fg = flash ? C.selectText : C.text;
@@ -306,7 +313,7 @@ export default class Taskbar {
             ),
           ),
       )
-      .child(div().relative().flex_1().min_w(0).truncate().text_color(fg).when(pressed, (el) => el.font_weight(700)).child(t.name));
+      .child(div().relative().flex_1().min_w(0).truncate().text_color(fg).when(pressed, (el) => el.font_weight(700)).child(title));
     return button(
       u,
       `tb-${t.id}`,
@@ -319,7 +326,7 @@ export default class Taskbar {
         toggled: pressed,
         pad: [0, 3],
         h: 22,
-        tooltip: `${t.name}${p?.program ? ` - ${p.program.name}` : ""}${t.status ? ` (${t.status})` : ""}`,
+        tooltip: `${title}${t.named && p?.program ? ` - ${p.program.name}` : ""}${t.status ? ` (${t.status})` : ""}`,
         onRight: () =>
           openMenu([
             { label: "&Restore", act: { run: ["tab.select", { id: t.id }] }, disabled: pressed },

@@ -34,6 +34,7 @@ export default class Tabs extends View {
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.width = Infinity;
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -99,8 +100,15 @@ export default class Tabs extends View {
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
     const stop = (_e, cx) => cx.stop_propagation();
+    const w = window();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
+    // Windows' caption buttons as Windows draws them: 46 wide, the bar's full height and flush
+    // with the corner (so a maximized window closes from the screen's corner), close turning red.
+    const captions = Boolean(w?.buttons) && w.platform === "windows";
+    const caption = (id, icon, action, close) => div().id(id).w(46).h_full().flex_none().flex().items_center().justify_center().text_color(t.dim)
+      .hover(s => close ? s.bg("#c42b1c").text_color("#ffffff") : s.bg(t.raised).text_color(t.foreground))
+      .on_mouse_down("left", stop).on_click(action).child(svg(`mods/tabs/${icon}.svg`).size(16));
     const item = (c, i) => {
       const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
       const program = lead?.program;
@@ -123,7 +131,7 @@ export default class Tabs extends View {
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
-    const root = layout(), sidebar = find(root, "sidebar"), w = window();
+    const root = layout(), sidebar = find(root, "sidebar");
     // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
@@ -131,6 +139,8 @@ export default class Tabs extends View {
     const panel = find(root, "panel"), body = find(root, "panel-body");
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
     this.syncPanel(space, panel, body, enabled);
+    // A narrow bar (a window snapped to half a small screen) keeps its room for tabs: the panel buttons lose their words.
+    const tight = this.width < 520;
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
@@ -139,19 +149,28 @@ export default class Tabs extends View {
         .on_click(() => {
           if (on) run("layout.hide", { id: "panel" });
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
-        }).child(svg(icon).size(14)).child(label);
+        }).child(svg(icon).size(14))
+        .when(!tight, el => el.child(label))
+        .when(tight, el => el.px(6).tooltip(label));
     };
-    return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    return h_flex().id("tab-bar").size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+      .on_size_change((size, cx) => { const width = size.width / settings().zoom; if (width !== this.width) { this.width = width; cx.notify(); } })
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
-      .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
+      // The strip is as wide as its tabs, so + sits after the last one; the rest of the bar drags the window.
+      .child(h_flex().id("tab-scroll").flex_initial().w_auto().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .child(div().flex_1().min_w(12).h_full())
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
-      .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
-        .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
-        .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
+      .when(w?.buttons && !captions, el => el.child(button("minimize", "−", () => run("window.minimize")))
+        .child(button("maximize", "□", () => run("window.maximize")))
+        .child(button("close-window", svg("mods/pane/close.svg").size(13), () => run("window.close"))))
+      .when(captions, el => el.pr(0)
+        .child(caption("minimize", "win-min", () => run("window.minimize")).ml(7))
+        .child(caption("maximize", w.maximized ? "win-restore" : "win-max", () => run("window.maximize")))
+        .child(caption("close-window", "win-close", () => run("window.close"), true)));
   }
 }

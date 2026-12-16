@@ -88,6 +88,14 @@ function diffRows(lines) {
   });
 }
 
+// The header's count of what changed. A clean tree counts nothing ("No uncommitted
+// changes" already says it), and one file is "1 file".
+const summary = (files) => files.length ? {
+  count: `${files.length} ${files.length === 1 ? "file" : "files"}`,
+  add: files.reduce((n, f) => n + f.add, 0),
+  del: files.reduce((n, f) => n + f.del, 0),
+} : null;
+
 export default class Changes extends View {
   init(_props, cx) {
     this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
@@ -296,7 +304,7 @@ export default class Changes extends View {
   render(cx) {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
-    const t = theme(), size = settings().font_size, add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
+    const t = theme(), size = settings().font_size, sum = summary(this.files);
     const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
     return v_flex().id("changes").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13).track_focus(this.handle)
       .on_key_down((e, cx) => {
@@ -304,8 +312,9 @@ export default class Changes extends View {
       })
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().child("Changes"))
-        .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${this.files.length} files`))
-        .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
+        .when(Boolean(sum), (el) => el
+          .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(sum.count))
+          .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${sum.add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${sum.del}`))))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).max_h(this.files.length * 28 + 12).relative().border_b(1).border_color(t.border)
         .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(this.files.map((f) => {

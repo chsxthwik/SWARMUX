@@ -5,10 +5,17 @@ const source = await readFile(new URL("../defaults/mods/changes/main.js", import
 const filesSource = await readFile(new URL("../defaults/mods/files/main.js", import.meta.url), "utf8");
 const rowsSource = source.slice(source.indexOf("const untab ="), source.indexOf("\nexport default class"));
 const diffRows = new Function(`${rowsSource}; return diffRows;`)();
+const summary = new Function(`${rowsSource}; return summary;`)();
 
 test("Changes keeps tab indentation, to the next 4-column stop", () => {
   const rows = diffRows(["@@ -1,2 +1,2 @@", "-\tif x {", "+\t\tif x {", " a\tb", "+    spaces"]);
   expect(rows.map((r: { text: string }) => r.text)).toEqual(["@@ -1,2 +1,2 @@", "    if x {", "        if x {", "a   b", "    spaces"]);
+});
+
+test("Changes counts one file as \"1 file\" and counts nothing in a clean tree", () => {
+  expect(summary([])).toBeNull();
+  expect(summary([{ add: 12, del: 3 }])).toEqual({ count: "1 file", add: 12, del: 3 });
+  expect(summary([{ add: 12, del: 3 }, { add: 8, del: 1 }])).toEqual({ count: "2 files", add: 20, del: 4 });
 });
 
 // A timer turn runs every promise continuation that is ready.

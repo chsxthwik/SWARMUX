@@ -175,3 +175,69 @@ test("a shell's title never replaces its tab's name", () => {
   expect(label({ name: "notes", named: true }, shell)).toBe("notes");
   expect(label({ name: "", named: false }, undefined)).toBe("Terminal");
 });
+
+// A bar drawn for one window(): the same source, another host.
+function bar(win: unknown, width?: number) {
+  const made = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(
+    ...Object.values({ ...values, window: () => win, svg: (path: string) => { const icon = element(); icon.calls.path = [path]; return icon; } }));
+  const view = new made();
+  view.init();
+  let root = view.render() as Element;
+  if (width !== undefined) {
+    (root.calls.on_size_change[0] as (size: unknown, cx: unknown) => void)({ width, height: 42 }, { notify() {} });
+    root = view.render() as Element;
+  }
+  return root;
+}
+
+test("Windows gets its own caption buttons: 46 wide, flush with the corner, close in red", () => {
+  const root = bar({ platform: "windows", buttons: true, maximized: false });
+  expect(root.calls.pr).toEqual([0]);
+  for (const id of ["minimize", "maximize", "close-window"]) {
+    const button = root.findById(id)!;
+    expect(button.calls.w).toEqual([46]);
+    expect(button.calls.h_full).toEqual([]);
+  }
+  const hovered = (id: string) => {
+    const style = new Element();
+    (root.findById(id)!.calls.hover[0] as (s: Element) => void)(style);
+    return style.calls;
+  };
+  expect(hovered("close-window").bg).toEqual(["#c42b1c"]);
+  expect(hovered("close-window").text_color).toEqual(["#ffffff"]);
+  expect(hovered("minimize").bg).not.toEqual(["#c42b1c"]);
+  root.findById("close-window")!.calls.on_click[0]();
+  expect(commands).toEqual(["window.close"]);
+});
+
+test("the maximize button shows restore in a maximized window", () => {
+  const icon = (maximized: boolean) => bar({ platform: "windows", buttons: true, maximized }).findById("maximize")!.nodes[0].calls.path;
+  expect(icon(false)).toEqual(["mods/tabs/win-max.svg"]);
+  expect(icon(true)).toEqual(["mods/tabs/win-restore.svg"]);
+});
+
+test("Linux keeps its small buttons, and a system title bar draws none", () => {
+  const linux = bar({ platform: "linux", buttons: true });
+  expect(linux.calls.pr).toBeUndefined();
+  expect(linux.findById("close-window")!.calls.size).toEqual([26]);
+  expect(bar({ platform: "windows", buttons: false }).findById("close-window")).toBeUndefined();
+  expect(bar(null).findById("close-window")).toBeUndefined();
+});
+
+test("the + button follows the last tab, and the rest of the bar is free to drag", () => {
+  const root = bar(null);
+  const ids = root.nodes.map(node => node.calls.id?.[0]);
+  expect(ids.slice(0, 2)).toEqual(["tab-scroll", "tab-new"]);
+  expect(root.findById("tab-scroll")!.calls.flex_1).toBeUndefined();
+  expect(root.nodes[2].calls.flex_1).toEqual([]);
+});
+
+test("a narrow bar keeps its room for tabs: the panel buttons lose their words", () => {
+  const words = (root: Element) => root.findById("panel-files")!.nodes.filter(node => typeof node === "string");
+  expect(words(bar(null))).toEqual(["Files"]);
+  expect(words(bar(null, 900))).toEqual(["Files"]);
+  const narrow = bar(null, 415);
+  expect(words(narrow)).toEqual([]);
+  expect(narrow.findById("panel-files")!.calls.tooltip).toEqual(["Files"]);
+  expect(narrow.findById("panel-changes")!.calls.tooltip).toEqual(["Changes"]);
+});

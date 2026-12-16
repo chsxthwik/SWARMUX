@@ -9,6 +9,14 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+/// The schemes SWARMUX hands to the system: the ones its link pattern finds
+/// in text. A program can link anything with OSC 8, and some schemes run
+/// things when opened (`search-ms:`, `ms-msdt:`, `shell:`); those only reach a
+/// mod that asks for them.
+const SCHEMES: &[&str] = &[
+    "http", "https", "mailto", "ftp", "file", "ssh", "git", "tel", "magnet", "ipfs", "ipns", "gemini", "gopher", "news", "cursor", "vscode",
+];
+
 /// Ghostty's default link pattern (`src/config/url.zig`), plus the editor
 /// remote schemes (`cursor://vscode-remote/...`, `vscode://vscode-remote/...`).
 static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
@@ -95,8 +103,9 @@ pub struct Resolved<'a> {
 pub fn resolve<'a>(link: &'a str, cwd: Option<&Path>, remote: bool) -> Resolved<'a> {
     let (native, spelling) = if has_scheme(link) {
         let native = existing_file_url(link, remote)
-            .map_or_else(|| Target::Url(link.to_owned()), Target::File);
-        (Some(native), link)
+            .map(Target::File)
+            .or_else(|| opens_as_url(link).then(|| Target::Url(link.to_owned())));
+        (native, link)
     } else if let Some((path, spelling)) = local_file(link, cwd, remote) {
         (Some(Target::File(path)), spelling)
     } else {
@@ -105,8 +114,27 @@ pub fn resolve<'a>(link: &'a str, cwd: Option<&Path>, remote: bool) -> Resolved<
     Resolved { raw: link, spelling, remote, native }
 }
 
+/// Whether the system may open `link` as a URL (not a file found here).
+fn opens_as_url(link: &str) -> bool {
+    let Some((scheme, _)) = link.split_once(':') else { return false };
+    if scheme.eq_ignore_ascii_case("file") {
+        // Another computer's file. On Windows any file URL that isn't a file
+        // here names a share, and opening it connects to that host with the
+        // person's credentials.
+        return !cfg!(windows)
+            && handler_file_uri(link).is_some_and(|(host, _)| host.is_empty() || host.eq_ignore_ascii_case("localhost"))
+            && !file_url_runs(link, std::env::consts::OS);
+    }
+    SCHEMES.iter().any(|s| s.eq_ignore_ascii_case(scheme))
+}
+
 fn local_file<'a>(link: &'a str, cwd: Option<&Path>, remote: bool) -> Option<(PathBuf, &'a str)> {
     let full = expand_file(link, cwd)?;
+    // Checking a share's path already connects to its host (Windows sends the
+    // person's credentials), on hover; only this computer's files count.
+    if !is_local_path(&full) {
+        return None;
+    }
     // Windows ignores a trailing period when checking whether a path exists.
     if !(cfg!(windows) && full.extension().is_some_and(|ext| ext.is_empty())) && full.exists() {
         return Some((full, link));
@@ -207,6 +235,10 @@ fn existing_file_url(link: &str, remote: bool) -> Option<PathBuf> {
     }
     let path = rest.split(['?', '#']).next()?;
     let exact = file_url_path(&decode_file_url_path(path)?);
+    // `file:////host/share` is a share, not a file here.
+    if !is_local_path(&exact) {
+        return None;
+    }
     if exact.exists() {
         return Some(exact);
     }
@@ -238,6 +270,10 @@ fn handler_file_uri(link: &str) -> Option<(&str, &str)> {
 }
 
 fn decode_file_url_path(path: &str) -> Option<String> {
+    String::from_utf8(percent_decoded(path)?).ok()
+}
+
+fn percent_decoded(path: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(path.len());
     let mut i = 0;
     while i < path.len() {
@@ -249,7 +285,7 @@ fn decode_file_url_path(path: &str) -> Option<String> {
             i += 1;
         }
     }
-    String::from_utf8(bytes).ok()
+    Some(bytes)
 }
 
 fn file_url_path(path: &str) -> PathBuf {
@@ -260,7 +296,8 @@ fn file_url_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-fn can_verify_handler_path(path: &Path) -> bool {
+/// A rooted path on this computer: not a network share or a device.
+fn is_local_path(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
@@ -354,7 +391,7 @@ impl Resolved<'_> {
                             Some(Target::File(path)) => Some(path.as_path()),
                             _ if uri.is_some_and(|(host, _)| host.is_empty() || host.eq_ignore_ascii_case("localhost")) => {
                                 url_file = decoded.as_deref().map(file_url_path)
-                                    .filter(|path| can_verify_handler_path(path) && path.exists());
+                                    .filter(|path| is_local_path(path) && path.exists());
                                 url_file.as_deref()
                             }
                             _ => None,
@@ -408,11 +445,55 @@ where
 
 /// Hands the target to the system's default handler.
 pub fn open(target: &Target) {
-    let arg = match target {
-        Target::Url(u) => std::ffi::OsStr::new(u),
-        Target::File(p) => p.as_os_str(),
+    open_system(&opened(target, std::env::consts::OS));
+}
+
+/// What the system is asked to open for `target` on `os`. A program opens the
+/// folder it's in: a click on a name in terminal text (or a link whose text
+/// says something else) never runs it.
+fn opened(target: &Target, os: &str) -> std::ffi::OsString {
+    match target {
+        Target::Url(u) => u.into(),
+        Target::File(p) if runs_when_opened(p, os) => p.parent().unwrap_or(p).as_os_str().to_owned(),
+        Target::File(p) => p.as_os_str().to_owned(),
+    }
+}
+
+/// Whether the file a URL names runs when opened, as spelled or decoded.
+fn file_url_runs(link: &str, os: &str) -> bool {
+    let path = link.split(['?', '#']).next().unwrap_or(link);
+    let decoded = percent_decoded(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    [Some(path), decoded.as_deref()].into_iter().flatten().any(|path| runs_when_opened(Path::new(path), os))
+}
+
+/// Files `os` runs, installs or follows when opened, rather than showing
+/// them. Shortcuts count: they can point anywhere, a program included.
+fn runs_when_opened(path: &Path, os: &str) -> bool {
+    let programs: &[&str] = match os {
+        // Most of Outlook's blocked attachment types, plus app packages.
+        "windows" => &[
+            "exe", "com", "scr", "pif", "cpl", "msc", "msi", "msp", "mst", "msu", "bat", "cmd", "hta", "chm", "inf", "reg",
+            "vb", "vbs", "vbe", "js", "jse", "ws", "wsf", "wsc", "wsh", "sct", "shb", "shs", "msh", "msh1", "msh2", "mshxml",
+            "msh1xml", "msh2xml", "psc1", "psc2", "py", "pyw", "pyz", "pyzw", "pyc", "pyo",
+            "pl", "jar", "jnlp", "lnk", "url", "website", "scf", "ins", "isp", "gadget", "xbap", "xll", "diagcab", "theme",
+            "themepack", "deskthemepack", "settingcontent-ms", "search-ms", "searchconnector-ms", "library-ms",
+            "application", "appref-ms", "appinstaller", "appx", "appxbundle", "msix", "msixbundle",
+        ],
+        "macos" => &[
+            "app", "command", "tool", "terminal", "workflow", "action", "pkg", "mpkg", "prefpane", "jar", "webloc", "inetloc",
+            "fileloc", "mobileconfig",
+        ],
+        // Desktop entries run their command; Wine and Java run their files.
+        _ => &[
+            "desktop", "appimage", "run", "deb", "rpm", "snap", "flatpakref", "flatpakrepo", "jar", "exe", "com", "bat", "cmd",
+            "msi",
+        ],
     };
-    open_system(arg);
+    let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else { return false };
+    // Windows opens `setup.exe` for `setup.exe. ` and `setup.exe:stream`.
+    let name = if os == "windows" { name.split(':').next().unwrap_or_default() } else { &name };
+    let name = name.trim_end_matches(['.', ' ']);
+    name.rsplit_once('.').is_some_and(|(_, ext)| programs.iter().any(|p| p.eq_ignore_ascii_case(ext)))
 }
 
 #[cfg(windows)]
@@ -492,7 +573,7 @@ mod tests {
         let foreign = "file://server/plot.png";
         let hit = resolve(foreign, None, false).click(&active).unwrap();
         assert_eq!(hit.handlers, [("viewer".to_owned(), json!({"kind":"file", "raw":foreign, "path":null}))]);
-        assert_eq!(hit.native, Some(Target::Url(foreign.into())));
+        assert_eq!(hit.native, None, "another computer's file is for a mod to open");
     }
 
     #[test]
@@ -516,6 +597,8 @@ mod tests {
         let unmatched = vec![("unused".into(), rules(json!([{"kind":"file","pattern":"^$"},{"kind":"url","pattern":"^$"}])))];
         let f = |path: &str| Some(Target::File(cwd.join(path)));
         let u = |url: &str| Some(Target::Url(url.into()));
+        // Windows would look for a file URL it can't find here on a share.
+        let file_u = |url: &str| if cfg!(windows) { None } else { u(url) };
         let localhost = "http://localhost:8080/docs";
         let full_url = "http://localhost:8123/view.png?a=1#anchor";
         let nas = "file://nas/tmp/plot.png";
@@ -547,11 +630,12 @@ mod tests {
             ("./x.png", Some("x.png"), true, Some((File, "./x.png")), None, None),
             (file_uri.as_str(), None, false, Some((File, file_uri.as_str())), uri_file.clone(), uri_file.clone()),
             (file_uri.as_str(), None, true, Some((File, file_uri.as_str())), uri_file, None),
-            (upper_uri.as_str(), None, true, Some((File, upper_uri.as_str())), u(&upper_uri), None),
-            ("file:C:/Windows/win.ini", Some("win.ini"), true, Some((File, "file:C:/Windows/win.ini")), u("file:C:/Windows/win.ini"), None),
-            ("FiLe:C:/Windows/win.ini", None, true, Some((File, "FiLe:C:/Windows/win.ini")), u("FiLe:C:/Windows/win.ini"), None),
-            (r"file:C:\Windows\win.ini", None, true, Some((File, r"file:C:\Windows\win.ini")), u(r"file:C:\Windows\win.ini"), None),
-            (nas, Some("plot.png"), false, Some((Url, nas)), u(nas), u(nas)),
+            (upper_uri.as_str(), None, true, Some((File, upper_uri.as_str())), file_u(&upper_uri), None),
+            ("file:C:/Windows/win.ini", Some("win.ini"), true, Some((File, "file:C:/Windows/win.ini")), file_u("file:C:/Windows/win.ini"), None),
+            ("FiLe:C:/Windows/win.ini", None, true, Some((File, "FiLe:C:/Windows/win.ini")), file_u("FiLe:C:/Windows/win.ini"), None),
+            (r"file:C:\Windows\win.ini", None, true, Some((File, r"file:C:\Windows\win.ini")), file_u(r"file:C:\Windows\win.ini"), None),
+            // Another computer's file: a mod can open it, the system can't.
+            (nas, Some("plot.png"), false, Some((Url, nas)), None, None),
             ("https://example.com/outside", Some("outside"), false, None, u("https://example.com/outside"), u("https://example.com/outside")),
             ("can't open plot.png", Some("plot.png"), false, None, None, None),
             ("peer/t7", Some("t7"), false, None, None, None),
@@ -646,7 +730,8 @@ mod tests {
         for suffix in [":5-12", ":42"] {
             let uri = format!("file://{root}{slashed}{suffix}");
             assert_eq!(native_target(&uri, None), file, "{suffix}");
-            assert_eq!(resolve(&uri, None, true).native, Some(Target::Url(uri.clone())), "{suffix}");
+            let url = (!cfg!(windows)).then(|| Target::Url(uri.clone()));
+            assert_eq!(resolve(&uri, None, true).native, url, "{suffix}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -692,7 +777,7 @@ mod tests {
                 if host.is_empty() && !can_verify_local {
                     // Check the guard before the click can reach a filesystem probe.
                     let path = file_url_path(&decode_file_url_path(spelling).unwrap());
-                    assert!(!can_verify_handler_path(&path), "{raw}");
+                    assert!(!is_local_path(&path), "{raw}");
                 }
                 let original = native_target(&raw, None);
                 for remote in [false, true] {
@@ -762,6 +847,111 @@ mod tests {
             }
             assert_eq!(visited, ["first", "second", "third"][..calls]);
         }
+    }
+
+    #[test]
+    fn only_known_schemes_reach_the_system_opener() {
+        for url in ["https://a.com/x", "HTTP://a.com", "Mailto:me@a.com", "ssh://box", "vscode://file/a.rs", "magnet:?xt=1"] {
+            assert_eq!(native_target(url, None), Some(Target::Url(url.into())), "{url}");
+        }
+        // OSC 8 lets a program put any of these behind any text.
+        for url in [
+            "search-ms:query=x&crumb=location:\\\\host\\share",
+            "ms-msdt:/id PCWDiagnostic",
+            "ms-officecmd:{}",
+            "shell:startup",
+            "javascript:alert(1)",
+            "data:text/html,<script>",
+            "smb://host/share",
+            "x-terminal-emulator:sh",
+            "https-evil:x",
+        ] {
+            assert_eq!(native_target(url, None), None, "{url}");
+        }
+        // A mod can still take one it asks for.
+        let active = vec![("search".to_owned(), rules(json!([{"kind":"url", "pattern":"^search-ms:"}])))];
+        let raw = "search-ms:query=x";
+        let hit = resolve(raw, None, false).click(&active).unwrap();
+        assert_eq!(hit.handlers, [("search".to_owned(), json!({"kind":"url", "raw":raw, "url":raw}))]);
+        assert_eq!(hit.native, None);
+    }
+
+    #[test]
+    fn every_scheme_the_pattern_finds_can_open() {
+        let found = r"https?://|mailto:|ftp://|file:|ssh:|git://|ssh://|tel:|magnet:|ipfs://|ipns://|gemini://|gopher://|news:|cursor://|vscode://";
+        assert!(PATTERN.as_str().contains(found), "update this test and SCHEMES with the pattern");
+        for scheme in found.split('|') {
+            let scheme = scheme.trim_end_matches('/').trim_end_matches(':').replace("s?", "");
+            assert!(SCHEMES.contains(&scheme.as_str()), "{scheme}");
+        }
+        assert!(SCHEMES.contains(&"https"));
+    }
+
+    #[test]
+    fn file_urls_to_programs_never_reach_the_system() {
+        for url in ["file:///tmp/evil.desktop", "file:///tmp/evil%2Edesktop", "file:///tmp/evil.desktop?x", "file:///tmp/%FF.desktop"] {
+            assert!(file_url_runs(url, "linux"), "{url}");
+        }
+        assert!(!file_url_runs("file:///tmp/notes.txt", "linux"));
+        assert!(file_url_runs("file:///C:/x/setup%2Eexe", "windows"));
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(native_target("file:///nowhere/evil%2Edesktop", None), None);
+            let url = "file:///nowhere/notes.txt";
+            assert_eq!(native_target(url, None), Some(Target::Url(url.into())));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn share_paths_are_never_checked() {
+        for link in [r"\\nas\share\a.txt", "//nas/share/a.txt", "file:////nas/share/a.txt", r"\\?\UNC\nas\share\a.txt"] {
+            assert_eq!(native_target(link, None), None, "{link}");
+        }
+    }
+
+    #[test]
+    fn programs_open_the_folder_they_are_in() {
+        let dir = Path::new("/home/me/Downloads");
+        let open_in = |name: &str, os: &str| opened(&Target::File(dir.join(name)), os);
+        for (os, name) in [
+            ("windows", "setup.exe"),
+            ("windows", "Setup.EXE"),
+            ("windows", "run.bat"),
+            ("windows", "invoice.pdf.lnk"),
+            ("windows", "page.url"),
+            ("windows", "tool.py"),
+            ("windows", "x.settingcontent-ms"),
+            ("windows", "setup.exe. "),
+            ("windows", "setup.exe:stream"),
+            ("macos", "Installer.app"),
+            ("macos", "go.command"),
+            ("macos", "site.webloc"),
+            ("linux", "evil.desktop"),
+            ("linux", "Tool.AppImage"),
+            ("linux", "setup.exe"),
+            ("freebsd", "evil.desktop"),
+        ] {
+            assert_eq!(open_in(name, os), dir.as_os_str(), "{os} {name}");
+        }
+        for (os, name) in [
+            ("windows", "notes.md"),
+            ("windows", "plot.png"),
+            ("windows", "deploy.ps1"),
+            ("windows", "exe"),
+            ("macos", "main.rs"),
+            ("linux", "a.txt"),
+            ("linux", "Makefile"),
+            // Only Windows reads `name:stream` as `name`.
+            ("linux", "setup.exe:stream.md"),
+        ] {
+            assert_eq!(open_in(name, os), dir.join(name).as_os_str(), "{os} {name}");
+        }
+        let url = Target::Url("https://a.com/setup.exe".into());
+        assert_eq!(opened(&url, "windows"), "https://a.com/setup.exe");
+        // A program at the root opens the root.
+        let root = if cfg!(windows) { Path::new("C:\\setup.exe") } else { Path::new("/setup.exe") };
+        assert_eq!(opened(&Target::File(root.to_owned()), "windows"), root.parent().unwrap().as_os_str());
     }
 
     fn native_target(link: &str, cwd: Option<&Path>) -> Option<Target> {
@@ -877,12 +1067,14 @@ mod tests {
             let text = format!("Dashboard: {url}");
             let range = find(&text, text.find(url).unwrap()).unwrap();
             assert_eq!(&text[range.clone()], url);
-            // winver.exe exists on Windows, where it opens as the file.
+            // winver.exe exists on Windows, where it opens as the file (its
+            // folder, as a program). Linux would run it with Wine.
             let expected = match url.strip_prefix("file:///") {
-                Some(path) if cfg!(windows) => Target::File(path.replace('/', "\\").into()),
-                _ => Target::Url(url.into()),
+                Some(path) if cfg!(windows) => Some(Target::File(path.replace('/', "\\").into())),
+                Some(_) if cfg!(target_os = "linux") => None,
+                _ => Some(Target::Url(url.into())),
             };
-            assert_eq!(native_target(&text[range], None), Some(expected));
+            assert_eq!(native_target(&text[range], None), expected);
         }
     }
 
@@ -1010,10 +1202,13 @@ mod tests {
             format!("file://{root}{encoded}%23L5"),
             format!("file://{root}{encoded}%3A5-12"),
             format!("file://{root}{encoded}:5%2D12"),
-            format!("file://box{root}{encoded}"),
         ] {
-            assert_eq!(native_target(&url, None), Some(Target::Url(url.clone())), "{url}");
+            // Windows would look for these on a share.
+            let expected = (!cfg!(windows)).then(|| Target::Url(url.clone()));
+            assert_eq!(native_target(&url, None), expected, "{url}");
         }
+        let elsewhere = format!("file://box{root}{encoded}");
+        assert_eq!(native_target(&elsewhere, None), None, "{elsewhere}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -40,7 +40,7 @@ jobs:
         shell: bash
         working-directory: core
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
           persist-credentials: false
@@ -78,7 +78,7 @@ jobs:
           Copy-Item distribution/windows/* stage/THIRD-PARTY-NOTICES/
           tar -a -cf dist/swarmux-core-${{ matrix.name }}.zip -C stage swarmux-core.exe conpty LICENSE THIRD-PARTY-NOTICES
           if ($LASTEXITCODE) { throw "zip failed" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: swarmux-core-${{ matrix.name }}
           path: core/dist/swarmux-core-${{ matrix.name }}.*
@@ -99,7 +99,7 @@ jobs:
         shell: bash
         working-directory: app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
           persist-credentials: false
@@ -127,7 +127,7 @@ jobs:
           [ "$want" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but app/Cargo.toml says $want"; exit 1; }
       - name: Build and pack
         run: scripts/package
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: swarmux-${{ matrix.target }}
           path: app/dist/swarmux-${{ matrix.target }}.tar.gz
@@ -142,10 +142,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
